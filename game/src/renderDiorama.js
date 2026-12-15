@@ -15,11 +15,11 @@ export function text(ctx, s, x, y, size, color, align = 'left', weight = 800) {
   ctx.fillStyle = color; ctx.fillText(s, x, y);
 }
 export function label(ctx, s, x, y, bg, fg = '#10222e') {
-  ctx.font = '800 13px "Trebuchet MS", Verdana, sans-serif';
-  const w = ctx.measureText(s).width + 16;
-  ctx.fillStyle = bg; rr(ctx, x - w / 2, y - 11, w, 22, 6); ctx.fill();
-  ctx.strokeStyle = 'rgba(16,34,46,.35)'; ctx.lineWidth = 1.5; ctx.stroke();
-  text(ctx, s, x, y + 1, 13, fg, 'center');
+  ctx.font = '800 15.5px "Trebuchet MS", Verdana, sans-serif';
+  const w = ctx.measureText(s).width + 20;
+  ctx.fillStyle = bg; rr(ctx, x - w / 2, y - 13, w, 26, 7); ctx.fill();
+  ctx.strokeStyle = 'rgba(16,34,46,.45)'; ctx.lineWidth = 1.8; ctx.stroke();
+  text(ctx, s, x, y + 1, 15.5, fg, 'center');
 }
 
 function isoBox(ctx, x, y, w, h, d, cTop, cLeft, cRight) {

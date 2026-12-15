@@ -3,10 +3,11 @@
 // the clock, the map and the score: finds drain tide rows and reveal relic
 // clues, wrong taps buy the sea back at +18s/+32s/+52s, and 12 costed tide
 // tools trade points for information. 60 seeded harbors, 6 coasts.
-import { W, H, HARBORS, COASTS, RELICS, MEDALS, TIDE_ROWS, WRONG_COSTS,
+import { W, H, HARBORS, COASTS, RELICS, RELIC_NAMES, MEDALS, TIDE_ROWS, WRONG_COSTS,
   FIND_POINTS, CLUE_POINTS, HINT_COST, PAR_SECONDS, TOOLS, PALETTES, NIGHT } from './tideConfig.js';
 import { buildHarbor, harborName, PANEL_W, PANEL_H } from './harborForge.js';
 import { drawPanel, rr, text, label } from './renderDiorama.js';
+import { drawProofStrip, drawPlanChain, drawCodexShelf } from './forecastProof.js';
 
 const cv = document.getElementById('game');
 const ctx = cv.getContext('2d');
@@ -14,14 +15,14 @@ const params = new URLSearchParams(location.search);
 const SHOT = params.get('shot');
 const SEED = parseInt(params.get('seed') || '20261215', 10);
 
-const LX = 24, RX = 680, PY = 122;           // panel origins
+const LX = 64, RX = 712, PY = 156, PS = 0.88; // panel origins + scale (proof strip above)
 const state = {
   screen: 'play', harborIdx: 7, harbor: null, tideRow: TIDE_ROWS,
   score: 0, timeLeft: PAR_SECONDS, wrongs: 0, found: 0, clicks: 0,
   log: [], floats: [], activeTool: null, toolUntil: 0, freezeUntil: 0,
   lens: null, pins: [], muted: false, cleared: new Set(), medals: 0,
   relics: new Set(), startedAt: 0, lastTick: 0, result: null, hover: null,
-  night: false, storm: false, shake: 0,
+  night: false, storm: false, shake: 0, streak: 0, lastFindAt: 0, surgeIn: 4,
 };
 
 function pal() { return state.night ? NIGHT : PALETTES[Math.floor(state.harborIdx / 10) % PALETTES.length]; }
@@ -45,6 +46,7 @@ function startHarbor(idx, staged = null) {
   state.harborIdx = ((idx % HARBORS) + HARBORS) % HARBORS;
   state.harbor = buildHarbor(state.harborIdx, SEED);
   state.tideRow = TIDE_ROWS; state.wrongs = 0; state.found = 0; state.clicks = 0;
+  state.streak = 0; state.surgeIn = 4;
   state.timeLeft = PAR_SECONDS; state.pins = []; state.floats = [];
   state.screen = 'play'; state.result = null;
   state.night = state.harborIdx >= 40; state.storm = state.harborIdx >= 50;
@@ -79,9 +81,17 @@ function findDiff(d, px) {
   const combo = (state.streak - 1) * 40;
   state.score += FIND_POINTS + combo;
   if (combo) log(`Streak x${state.streak}: combo +${combo} pts.`, '#ffd60a');
-  float(d.label + '  +' + FIND_POINTS, px + d.x, PY + d.y - 34, '#06d6a0');
+  float(d.label + '  +' + (FIND_POINTS + combo), px + d.x * PS, PY + d.y * PS - 34, '#06d6a0');
   log(`Found: ${d.label.toLowerCase()} (−1 tide row)`, '#06d6a0');
   drain(1, 'Find');
+  // sea intent, real: every 4th find the tide surges one row back in
+  state.surgeIn--;
+  if (state.surgeIn <= 0 && diffsLeft() > 0) {
+    state.surgeIn = 4;
+    state.tideRow = Math.min(TIDE_ROWS, state.tideRow + 1);
+    log(`🌊 SURGE: sea pushes back to row ${state.tideRow}/9.`, '#4cc9f0');
+    float('🌊 SURGE +1 ROW', 640, 200, '#4cc9f0');
+  }
   beep(660 + state.found * 40, 0.16, 'triangle', 0.07);
   if (diffsLeft() === 0) finishHarbor(true);
 }
@@ -91,7 +101,7 @@ function wrongTap(x, y) {
     float('FROZEN — no flood', x, y - 20, '#4cc9f0');
     log('Wrong tap absorbed by Freeze Tide (0s).', '#4cc9f0'); return;
   }
-  const cost = wrongCost(); state.wrongs++;
+  const cost = wrongCost(); state.wrongs++; state.streak = 0;
   state.timeLeft -= cost; state.shake = 8;
   state.tideRow = Math.min(TIDE_ROWS, state.tideRow + 1);
   float(`WRONG TAP +${cost}s FLOOD`, x, y - 22, '#ff5964');
@@ -150,40 +160,50 @@ function header(t) {
   text(ctx, `${diffsLeft()} DIFFERENCES LEFT`, 1133, 26, 21, '#ffffff', 'center');
   text(ctx, `${state.found} found · ${h.diffs.length} total`, 1133, 47, 13, '#ffe3e8', 'center', 600);
 }
-function forecast() {
-  ctx.fillStyle = '#102f42'; rr(ctx, 24, 74, 1232, 38, 9); ctx.fill();
-  ctx.strokeStyle = 'rgba(159,216,232,.4)'; ctx.lineWidth = 1.5; ctx.stroke();
-  const clues = cluesUnderNextRow();
-  const s = `FORECAST  Next find: drain row ${state.tideRow}→${Math.max(0, state.tideRow - 1)}, reveals ${clues} clue${clues === 1 ? '' : 's'} (+${clues * CLUE_POINTS} pts)  ·  Wrong tap: flood +${wrongCost()}s, refill 1 row  ·  Hint −${HINT_COST} pts  ·  Clear: +2/s left`;
-  text(ctx, s, 640, 94, 15.5, '#e8f6fa', 'center', 700);
+function proofView() {
+  const clues = state.harbor.clues.filter(c => !c.taken && c.row === state.tideRow - 1);
+  const streakNext = (performance.now() - state.lastFindAt < 12000 || SHOT) ? state.streak + 1 : 1;
+  const comboNext = (streakNext - 1) * 40;
+  return {
+    base: FIND_POINTS, streakNext, comboNext,
+    clues: clues.length, cluePts: clues.length * CLUE_POINTS,
+    totalNext: FIND_POINTS + comboNext + clues.length * CLUE_POINTS,
+    relicNames: clues.map(c => RELIC_NAMES[c.relic]).join(' + '),
+    tideRow: state.tideRow, rowAfter: Math.max(0, state.tideRow - 1),
+    surgeIn: state.surgeIn, storm: state.storm, night: state.night,
+    diffsLeft: diffsLeft(), wrongCost: wrongCost(),
+    nextWrong: WRONG_COSTS[Math.min(state.wrongs + 1, WRONG_COSTS.length - 1)],
+    hintCost: HINT_COST,
+  };
 }
+function forecast() { drawProofStrip(ctx, proofView()); }
 function tideMeter() {
-  const x = 612, y = PY, hgt = PANEL_H;
+  const x = 612, y = PY, hgt = PANEL_H * PS;
   ctx.fillStyle = '#102f42'; rr(ctx, x, y, 56, hgt, 10); ctx.fill();
   text(ctx, 'TIDE', x + 28, y + 20, 14, '#9fd8e8', 'center');
   for (let i = 0; i < TIDE_ROWS; i++) {
-    const ry = y + 44 + i * 40;
+    const ry = y + 40 + i * 36;
     const filled = (TIDE_ROWS - i) <= state.tideRow;
     ctx.fillStyle = filled ? '#12909b' : '#1d4258';
-    rr(ctx, x + 9, ry, 38, 32, 6); ctx.fill();
-    text(ctx, String(TIDE_ROWS - i), x + 28, ry + 17, 15, filled ? '#ffffff' : '#5b7d8f', 'center');
+    rr(ctx, x + 9, ry, 38, 29, 6); ctx.fill();
+    text(ctx, String(TIDE_ROWS - i), x + 28, ry + 15, 15, filled ? '#ffffff' : '#5b7d8f', 'center');
   }
   text(ctx, `${state.tideRow}/9`, x + 28, y + hgt - 18, 16, '#ffd60a', 'center');
 }
-function markers(px, t) {
+function markers(t) { // local panel coords; caller applies translate+scale
   for (const d of state.harbor.diffs) {
     if (!d.found) continue;
-    ctx.strokeStyle = '#06d6a0'; ctx.lineWidth = 4;
-    ctx.beginPath(); ctx.arc(px + d.x, PY + d.y, 27 + Math.sin(t / 300) * 2, 0, 7); ctx.stroke();
-    ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = 1.6;
-    ctx.beginPath(); ctx.arc(px + d.x, PY + d.y, 32, 0, 7); ctx.stroke();
-    label(ctx, d.label, px + d.x, PY + d.y - 46 - (d.id % 3) * 24, '#06d6a0', '#06281d');
+    ctx.strokeStyle = '#06d6a0'; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.arc(d.x, d.y, 30 + Math.sin(t / 300) * 2, 0, 7); ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(d.x, d.y, 36, 0, 7); ctx.stroke();
+    label(ctx, d.label, d.x, d.y - 52 - (d.id % 3) * 27, '#06d6a0', '#06281d');
   }
   for (const p of state.pins) {
     if (performance.now() > p.until && !SHOT) continue;
-    ctx.strokeStyle = '#ffd60a'; ctx.lineWidth = 3; ctx.setLineDash([7, 6]);
-    ctx.beginPath(); ctx.arc(px + p.x, PY + p.y, 40, 0, 7); ctx.stroke(); ctx.setLineDash([]);
-    label(ctx, p.kind === 'gull' ? 'GULL SEES IT' : p.kind === 'bell' ? 'BELL RINGS HERE' : 'SONAR PING', px + p.x, PY + p.y - 56, '#ffd60a');
+    ctx.strokeStyle = '#ffd60a'; ctx.lineWidth = 3.5; ctx.setLineDash([7, 6]);
+    ctx.beginPath(); ctx.arc(p.x, p.y, 44, 0, 7); ctx.stroke(); ctx.setLineDash([]);
+    label(ctx, p.kind === 'gull' ? 'GULL SEES IT' : p.kind === 'bell' ? 'BELL RINGS HERE' : 'SONAR PING', p.x, p.y - 62, '#ffd60a');
   }
 }
 function hotbar(t) {
@@ -214,18 +234,21 @@ function drawPlay(t) {
   const sh = state.shake ? (Math.random() - .5) * state.shake : 0;
   if (state.shake) state.shake *= 0.85;
   ctx.save(); ctx.translate(sh, 0);
-  drawPanel(ctx, LX, PY, state.harbor, 'left', pal(), state.night, state.tideRow, t, { storm: state.storm });
-  drawPanel(ctx, RX, PY, state.harbor, 'right', pal(), state.night, state.tideRow, t, { storm: state.storm });
+  for (const [px, side] of [[LX, 'left'], [RX, 'right']]) {
+    ctx.save(); ctx.translate(px, PY); ctx.scale(PS, PS);
+    drawPanel(ctx, 0, 0, state.harbor, side, pal(), state.night, state.tideRow, t, { storm: state.storm });
+    markers(t);
+    ctx.restore();
+  }
   label(ctx, 'BEFORE THE TIDE', LX + 110, PY + 24, 'rgba(255,255,255,.92)');
   label(ctx, 'AFTER THE TIDE', RX + 110, PY + 24, '#ffd60a');
-  markers(LX, t); markers(RX, t);
   ctx.restore();
-  tideMeter(); hotbar(t); footer();
+  tideMeter(); drawPlanChain(ctx, proofView()); hotbar(t); footer();
   // hover crosshair mirrors on the twin panel — comparing is the core verb
   if (state.hover && !SHOT) {
     const hx = state.hover.x, hy = state.hover.y;
     for (const [px, ox] of [[LX, RX], [RX, LX]]) {
-      if (hx >= px && hx <= px + PANEL_W && hy >= PY && hy <= PY + PANEL_H) {
+      if (hx >= px && hx <= px + PANEL_W * PS && hy >= PY && hy <= PY + PANEL_H * PS) {
         ctx.strokeStyle = 'rgba(255,214,10,.95)'; ctx.lineWidth = 2.5;
         ctx.beginPath(); ctx.arc(hx, hy, 20, 0, 7); ctx.stroke();
         ctx.strokeStyle = 'rgba(255,255,255,.75)'; ctx.setLineDash([6, 6]);
@@ -250,20 +273,21 @@ function drawAtlas(t) {
   ctx.fillStyle = '#06d6a0'; rr(ctx, 40, 96, 1200 * pct / 100, 22, 11); ctx.fill();
   text(ctx, `CHART ${pct}%`, 640, 108, 15, '#06281d', 'center');
   for (let c = 0; c < 6; c++) {
-    const y = 146 + c * 92;
-    text(ctx, COASTS[c].toUpperCase(), 40, y + 8, 15, '#9fd8e8');
+    const y = 140 + c * 78;
+    text(ctx, COASTS[c].toUpperCase(), 40, y + 6, 14, '#9fd8e8');
     for (let i = 0; i < 10; i++) {
       const idx = c * 10 + i, x = 40 + i * 122;
       const done = state.cleared.has(idx), cur = idx === state.harborIdx;
       const p = PALETTES[c];
-      const g = ctx.createLinearGradient(0, y + 20, 0, y + 82);
+      const g = ctx.createLinearGradient(0, y + 16, 0, y + 68);
       g.addColorStop(0, p.sky2); g.addColorStop(1, p.sea);
-      ctx.fillStyle = g; rr(ctx, x, y + 20, 112, 62, 9); ctx.fill();
+      ctx.fillStyle = g; rr(ctx, x, y + 16, 112, 52, 9); ctx.fill();
       ctx.strokeStyle = cur ? '#ffd60a' : 'rgba(255,255,255,.35)'; ctx.lineWidth = cur ? 3.5 : 1.2; ctx.stroke();
-      text(ctx, harborName(idx), x + 56, y + 40, 14.5, '#ffffff', 'center');
-      text(ctx, done ? '★ DRAINED' : cur ? '▶ NOW' : `${[8,10,12,12,14,14][c]} diffs`, x + 56, y + 62, 12, done ? '#ffd60a' : '#e8f6fa', 'center', 700);
+      text(ctx, harborName(idx), x + 56, y + 34, 14.5, '#ffffff', 'center');
+      text(ctx, done ? '★ DRAINED' : cur ? '▶ NOW' : `${[8,10,12,12,14,14][c]} diffs`, x + 56, y + 54, 12, done ? '#ffd60a' : '#e8f6fa', 'center', 700);
     }
   }
+  drawCodexShelf(ctx, { relicsFound: state.relics.size, relicSet: state.relics, medals: state.medals });
   footer();
 }
 function drawResult(t) {
@@ -308,8 +332,8 @@ cv.addEventListener('click', e => {
     if (x >= tx && x <= tx + 140 && y >= ty && y <= ty + 54) useTool(tool);
   });
   for (const px of [LX, RX]) {
-    if (x >= px && x <= px + PANEL_W && y >= PY && y <= PY + PANEL_H) {
-      const lx = x - px, ly = y - PY;
+    if (x >= px && x <= px + PANEL_W * PS && y >= PY && y <= PY + PANEL_H * PS) {
+      const lx = (x - px) / PS, ly = (y - PY) / PS;
       const d = state.harbor.diffs.find(d2 => !d2.found && Math.hypot(d2.x - lx, d2.y - ly) < d2.r + 8);
       if (d) findDiff(d, px); else wrongTap(x, y);
     }
@@ -344,6 +368,7 @@ function stage(shot) {
       state.score = 1840; state.timeLeft = 167;
       state.harbor.diffs.slice(0, 5).forEach(d => { d.found = true; });
       state.found = 5; state.wrongs = 1; state.tideRow = 4;
+      state.streak = 3; state.surgeIn = 2; state.lastFindAt = performance.now();
       state.harbor.clues.slice(0, 3).forEach(c => { c.taken = true; state.relics.add(c.relic); });
       state.harbor.clues.slice(3, 5).forEach(c => { c.row = 3; c.taken = false; });
       state.activeTool = 'sonar';
@@ -360,6 +385,7 @@ function stage(shot) {
       state.score = 2610; state.timeLeft = 121; state.night = true; state.storm = true;
       state.harbor.diffs.slice(0, 6).forEach(d => { d.found = true; });
       state.found = 6; state.wrongs = 2; state.tideRow = 3;
+      state.streak = 2; state.surgeIn = 1; state.lastFindAt = performance.now();
       state.activeTool = 'lantern'; state.freezeUntil = Infinity;
       log('Lantern lit against the storm tide.', '#ffd60a');
       log('Freeze Tide: wrong taps free for 15s.', '#4cc9f0');

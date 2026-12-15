@@ -5,6 +5,11 @@ export const W = 1280, H = 800;
 export const HARBORS = 60;          // 6 coasts x 10 harbors, seeded scenes
 export const COASTS = ['Amber Coast','Teal Reach','Violet Sound','Coral Bight','Slate Fjord','Gilded Bay'];
 export const RELICS = 36;           // wreck relics buried under the tide rows
+export const RELIC_NAMES = ['brass anchor','tide compass','ship bell','rusted key','winch gear','conch shell',
+  'pearl oyster','gold doubloon','lodestone','iron trident','amphora','sea chart','astrolabe','coral crown',
+  'glass float','whale tooth','copper lantern','signal flag','ivory die','silver sextant','barnacle coin',
+  'jade turtle','obsidian knife','amber bead','bronze cannonball','silk sail scrap','opal shell','iron grapnel',
+  'ruby ring','driftwood idol','tin whistle','emerald bottle','bone hook','platinum chain','moonstone','captain log'];
 export const MEDALS = 24;
 export const TIDE_ROWS = 9;         // rows of sea covering the harbor floor
 export const WRONG_COSTS = [18, 32, 52, 76, 104]; // seconds, escalating
